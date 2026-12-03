@@ -91,9 +91,17 @@ clases/figures/demo_detalle-pareto-3d.png
 clases/figures/demo_detalle-pareto-macs.png
 clases/figures/demo_detalle-pareto-params.png
 clases/figures/factorizacion-convs.png
+clases/figures/factorizacion-dos_capas.png
+clases/figures/factorizacion-espacial.png
 clases/figures/factorizacion-espectro.png
+clases/figures/factorizacion-kernel4d.png
+clases/figures/factorizacion-rango_bajo.png
+clases/figures/factorizacion-svd_diagrama.png
+clases/figures/factorizacion-svd_energia.png
 clases/figures/factorizacion-svd_imagen.png
+clases/figures/factorizacion-svd_k.png
 clases/figures/factorizacion-svd_mlp.png
+clases/figures/factorizacion-tucker.png
 clases/figures/fit_datos_reales.png
 clases/figures/fit_models_1d.png
 clases/figures/general_bigo.png
