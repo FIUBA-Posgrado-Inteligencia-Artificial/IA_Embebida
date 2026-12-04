@@ -22,12 +22,12 @@ Tiempos: con una GPU, unas 2 h y media corriendo tres procesos a la vez (el prof
 paralelo con las corridas de CE; cada corrida de alumno, de 1.5 a 11 min); en serie, más. En CPU,
 días: el profesor solo pasa del día, y cada corrida de KD tarda horas porque el profesor procesa
 cada batch. Para no esperar, los modelos ya entrenados están en entrenados/ (el profesor y
-la semilla 0 de cada alumno y variante), y los resultados de las tres semillas en
+las tres semillas de cada alumno y variante), y los resultados de todas las corridas en
 outputs/kd_cifar100.json, que es de donde salen las figuras (kd_figuras.py).
 
 Uso:
     cd examples/knowledge_distillation
-    uv run python script02.py --evaluar      # accuracy de los modelos de entrenados/ (minutos en CPU)
+    uv run python script02.py --evaluar      # accuracy de los modelos de entrenados/ (unos 5 min en CPU)
     uv run python script02.py                # todo: profesor (si falta), 60 corridas y resumen
     uv run python script02.py --profesor     # solo el profesor
     uv run python script02.py --alumno resnet8 --variante kd_pocos --semilla 0   # una corrida
@@ -39,7 +39,8 @@ retomar, y correr varias a la vez en procesos distintos. --juntar pisa outputs/k
 que viene con el repositorio) solo cuando están todas las corridas; si no, deja juntado.json en el
 directorio de las corridas. Con --epocas o --epocas_profesor distintos (para probar el código rápido)
 todo va a outputs/kd_cifar100_prueba_e<épocas>_p<épocas del profesor>/ y no se toca entrenados/. Una
-corrida de verdad de la semilla 0 sí reemplaza el modelo de entrenados/.
+corrida de verdad sí guarda su alumno en entrenados/<alumno>_<variante>_s<semilla>.pth, en lugar del que
+viene con el repositorio.
 """
 
 import argparse
@@ -79,7 +80,6 @@ LR = 0.05
 LR_PROFESOR = 0.1
 SEMILLA_PROFESOR = 42
 SEMILLAS = [0, 1, 2]
-SEMILLA_GUARDADA = 0
 
 ALUMNOS = ["resnet20", "resnet8", "cnn_32_64_128", "cnn_16_32_64"]
 VARIANTES = {
@@ -348,6 +348,10 @@ def correr_profesor(dev, epocas, corridas, datos):
     print(f"profesor resnet18: {100 * curva[-1][1]:.2f} %  [{time.time() - t0:.0f} s]", flush=True)
 
 
+def archivo_alumno(alumno, variante, semilla):
+    return ENTRENADOS / f"{alumno}_{variante}_s{semilla}.pth"
+
+
 def correr_alumno(dev, alumno, variante, semilla, epocas, corridas, datos):
     """Una corrida: entrena el alumno con la variante y la semilla dadas y guarda su JSON."""
     destino = corridas / alumno / f"{variante}_s{semilla}.json"
@@ -375,8 +379,8 @@ def correr_alumno(dev, alumno, variante, semilla, epocas, corridas, datos):
     curva = entrenar(m, X, y, Xte, yte, pasos_por(epocas), semilla, lr=LR, profesor=profesor,
                      T=v["T"] or 1.0, alpha=v["alpha"] or 0.0)
     profesor_oficial = profesor is None or archivo == ENTRENADOS / "profesor_resnet18.pth"
-    if semilla == SEMILLA_GUARDADA and epocas == EPOCAS and profesor_oficial:
-        _guardar(m, ENTRENADOS / f"{alumno}_{variante}.pth")
+    if epocas == EPOCAS and profesor_oficial:
+        _guardar(m, archivo_alumno(alumno, variante, semilla))
     destino.parent.mkdir(parents=True, exist_ok=True)
     destino.write_text(json.dumps({"alumno": alumno, "variante": variante, "semilla": semilla, "epocas": epocas,
                                    "N": N_POCOS if v["pocos"] else N_TODOS, "T": v["T"], "alpha": v["alpha"],
@@ -457,24 +461,39 @@ def resumen(r):
 
 
 def evaluar_entrenados(dev):
-    """Accuracy en test de los modelos de entrenados/ (rápido: no entrena nada)."""
+    """Accuracy en test de los modelos de entrenados/ (rápido: no entrena nada): una fila por alumno y
+    variante, con cada semilla que esté y la media ± desvío, como en outputs/kd_cifar100.json."""
     Xte, yte = cargar_cifar100(dev, train=False)
-    print(f"{'modelo':<14}{'variante':<14}{'parámetros':>12}{'MACs':>14}{'accuracy':>10}")
-    for nombre in ["resnet18"] + ALUMNOS:
-        archivos = ([ENTRENADOS / "profesor_resnet18.pth"] if nombre == "resnet18" else
-                    [ENTRENADOS / f"{nombre}_{v}.pth" for v in VARIANTES])
-        for f in archivos:
-            if not f.exists():
+    if dev.type == "cpu":
+        print("En CPU se evalúa en float32; outputs/kd_cifar100.json se midió en GPU con bf16, así que cada\n"
+              "modelo puede dar hasta un par de décimas distinto.\n")
+    semillas = "".join(f"{'s' + str(s):>8}" for s in SEMILLAS)
+    print(f"{'modelo':<14}{'variante':<13}{'parámetros':>11}{'MACs':>13}{semillas}   media ± desvío (%)")
+    prof = ENTRENADOS / "profesor_resnet18.pth"
+    if prof.exists():
+        m = cargar("resnet18", prof, dev)
+        print(f"{'resnet18':<14}{'profesor':<13}{_params(m):>11,}{count_macs(MODELOS['resnet18'](), (1, 3, 32, 32)):>13,}"
+              f"{'':>{8 * len(SEMILLAS)}}   {100 * acc(m, Xte, yte):.2f}", flush=True)
+    for nombre in ALUMNOS:
+        for v in VARIANTES:
+            accs = {}
+            for s in SEMILLAS:
+                f = archivo_alumno(nombre, v, s)
+                if f.exists():
+                    m = cargar(nombre, f, dev)
+                    accs[s] = 100 * acc(m, Xte, yte)
+            if not accs:
                 continue
-            m = cargar(nombre, f, dev)
-            variante = "profesor" if nombre == "resnet18" else f.stem[len(nombre) + 1:]
-            print(f"{nombre:<14}{variante:<14}{_params(m):>12,}{count_macs(MODELOS[nombre](), (1, 3, 32, 32)):>14,}"
-                  f"{100 * acc(m, Xte, yte):>9.2f}%", flush=True)
+            cols = "".join(f"{accs[s]:>8.2f}" if s in accs else f"{'—':>8}" for s in SEMILLAS)
+            a = list(accs.values())
+            media = f"{statistics.mean(a):.2f}" + (f" ± {statistics.stdev(a):.2f}" if len(a) > 1 else "")
+            print(f"{nombre:<14}{v:<13}{_params(m):>11,}{count_macs(MODELOS[nombre](), (1, 3, 32, 32)):>13,}"
+                  f"{cols}   {media}", flush=True)
 
 
 def main():
     ap = argparse.ArgumentParser(description="KD por salidas en CIFAR-100 (ver el docstring).")
-    ap.add_argument("--evaluar", action="store_true", help="accuracy de los modelos de entrenados/")
+    ap.add_argument("--evaluar", action="store_true", help="accuracy de los modelos de entrenados/, por semilla y la media")
     ap.add_argument("--profesor", action="store_true", help="solo el profesor")
     ap.add_argument("--alumno", choices=ALUMNOS)
     ap.add_argument("--variante", choices=list(VARIANTES))

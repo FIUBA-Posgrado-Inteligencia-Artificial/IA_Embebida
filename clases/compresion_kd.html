@@ -254,7 +254,7 @@
             </ul>
             <div style="margin-top: 0.6rem; background: rgba(255,255,255,0.05); padding: 0.6rem 1rem; border-radius: 0.5rem;">
                 <p style="margin: 0;"><code>uv run python script02.py --evaluar</code> &nbsp;evalúa los modelos ya entrenados de
-                    <code>entrenados/</code> (minutos en CPU).</p>
+                    <code>entrenados/</code>: cada semilla y la media (minutos en CPU).</p>
                 <p style="margin: 0.3rem 0 0;"><code>uv run python script02.py</code> &nbsp;lo entrena todo: horas en una GPU (unas
                     2 horas y media con tres corridas a la vez), <strong>días en CPU</strong>. Está pre-corrido; quien lo quiera correr, que se arregle para llegar al
                     final (se puede cortar y retomar, y correr de a una corrida).</p>
@@ -264,7 +264,7 @@
             <p>El caso que buscábamos: un modelo grande y bueno, y un modelo chico, del tamaño que entra en un microcontrolador, entrenado de dos formas. CIFAR-100 es el mismo dataset del TP, pero este ejemplo es independiente del TP: el profesor y los alumnos son otros.</p>
             <p>Con 5&nbsp;000 imágenes, cada variante hace 600 épocas sobre esas imágenes: el mismo número de pasos que con las 50&nbsp;000. Así ninguna variante entrena más que otra.</p>
             <p>El profesor en cada paso es lo que hace lento a KD acá: su forward hace 44 veces las cuentas del forward de la ResNet-8. Y no se pueden guardar sus logits, porque con data augmentation la imagen cambia en cada paso.</p>
-            <p>En <code>entrenados/</code> están el profesor (45 MB) y la semilla 0 de cada alumno y variante. Los resultados de las tres semillas están en <code>outputs/kd_cifar100.json</code>; las figuras salen de ahí.</p>
+            <p>En <code>entrenados/</code> están el profesor (45 MB) y los 60 alumnos: cada variante con sus tres semillas (unos 31 MB entre todos). Los resultados de todas las corridas están en <code>outputs/kd_cifar100.json</code>; las figuras salen de ahí.</p>
         </aside>
     </section>
 
@@ -285,8 +285,8 @@
                 </thead>
                 <tbody>
                     <tr><td style="padding: 0.3rem;"><span style="color: #bd93f9;">ResNet-18</span></td><td style="text-align: right; padding: 0.3rem;">11.2&nbsp;M</td><td style="text-align: right; padding: 0.3rem;">555&nbsp;M</td><td style="text-align: right; padding: 0.3rem;">—</td><td style="text-align: right; padding: 0.3rem;">79.37&nbsp;%</td><td style="text-align: right; padding: 0.3rem;">—</td></tr>
-                    <tr><td style="padding: 0.3rem;"><span style="color: #50fa7b;">ResNet-20</span></td><td style="text-align: right; padding: 0.3rem;">278&nbsp;k</td><td style="text-align: right; padding: 0.3rem;">40.8&nbsp;M</td><td style="text-align: right; padding: 0.3rem;">40 / 14</td><td style="text-align: right; padding: 0.3rem; white-space: nowrap;">66.74&nbsp;±&nbsp;0.61&nbsp;%</td><td style="text-align: right; padding: 0.3rem; white-space: nowrap;">35.59&nbsp;±&nbsp;0.46&nbsp;%</td></tr>
-                    <tr><td style="padding: 0.3rem;"><span style="color: #50fa7b;">ResNet-8</span></td><td style="text-align: right; padding: 0.3rem;">84&nbsp;k</td><td style="text-align: right; padding: 0.3rem;">12.5&nbsp;M</td><td style="text-align: right; padding: 0.3rem;">134 / 44</td><td style="text-align: right; padding: 0.3rem; white-space: nowrap;">57.24&nbsp;±&nbsp;0.21&nbsp;%</td><td style="text-align: right; padding: 0.3rem; white-space: nowrap;">32.91&nbsp;±&nbsp;0.47&nbsp;%</td></tr>
+                    <tr><td style="padding: 0.3rem;"><span style="color: #50fa7b;">ResNet-20</span></td><td style="text-align: right; padding: 0.3rem;">278&nbsp;k</td><td style="text-align: right; padding: 0.3rem;">40.8&nbsp;M</td><td style="text-align: right; padding: 0.3rem;">40 / 14</td><td style="text-align: right; padding: 0.3rem; white-space: nowrap;">66.80&nbsp;±&nbsp;0.56&nbsp;%</td><td style="text-align: right; padding: 0.3rem; white-space: nowrap;">35.59&nbsp;±&nbsp;0.46&nbsp;%</td></tr>
+                    <tr><td style="padding: 0.3rem;"><span style="color: #50fa7b;">ResNet-8</span></td><td style="text-align: right; padding: 0.3rem;">84&nbsp;k</td><td style="text-align: right; padding: 0.3rem;">12.5&nbsp;M</td><td style="text-align: right; padding: 0.3rem;">134 / 44</td><td style="text-align: right; padding: 0.3rem; white-space: nowrap;">56.95&nbsp;±&nbsp;0.17&nbsp;%</td><td style="text-align: right; padding: 0.3rem; white-space: nowrap;">32.91&nbsp;±&nbsp;0.47&nbsp;%</td></tr>
                     <tr><td style="padding: 0.3rem;"><span style="color: #50fa7b;">CNN 32-64-128</span></td><td style="text-align: right; padding: 0.3rem;">106&nbsp;k</td><td style="text-align: right; padding: 0.3rem;">10.3&nbsp;M</td><td style="text-align: right; padding: 0.3rem;">105 / 54</td><td style="text-align: right; padding: 0.3rem; white-space: nowrap;">55.93&nbsp;±&nbsp;0.31&nbsp;%</td><td style="text-align: right; padding: 0.3rem; white-space: nowrap;">35.72&nbsp;±&nbsp;0.35&nbsp;%</td></tr>
                     <tr><td style="padding: 0.3rem;"><span style="color: #50fa7b;">CNN 16-32-64</span></td><td style="text-align: right; padding: 0.3rem;">30&nbsp;k</td><td style="text-align: right; padding: 0.3rem;">2.8&nbsp;M</td><td style="text-align: right; padding: 0.3rem;">372 / 198</td><td style="text-align: right; padding: 0.3rem; white-space: nowrap;">46.47&nbsp;±&nbsp;0.24&nbsp;%</td><td style="text-align: right; padding: 0.3rem; white-space: nowrap;">32.88&nbsp;±&nbsp;0.36&nbsp;%</td></tr>
                 </tbody>
@@ -308,13 +308,13 @@
         <img src="figures/kd-cifar100_pocos.png" style="max-height: 290px; margin: 0;">
         <div style="font-size: 0.6em; text-align: left;">
             <p style="margin: 0.3rem 0 0;">Con 5&nbsp;000 imágenes, KD con T = 4 y α = 0.9 le gana a CE en los cuatro alumnos, por
-                +7.5, +6.7, +6.4 y +2.9 puntos. En cada alumno, las 3 semillas de KD quedan arriba de las 3 de CE.</p>
+                +7.2, +7.0, +6.1 y +3.2 puntos. En cada alumno, las 3 semillas de KD quedan arriba de las 3 de CE.</p>
             <p class="fragment" style="margin-top: 0.4rem; color: #ffb86c;">Las mismas 5&nbsp;000 imágenes, sin ninguna extra: lo que
                 ayuda son las etiquetas blandas del profesor, que vio las 50&nbsp;000.</p>
         </div>
         <aside class="notes">
             <p>Cada barra es la diferencia KD − CE, comparando cada semilla de KD con la misma semilla de CE (parten de los mismos pesos y ven los batches en el mismo orden). Puntos: cada semilla.</p>
-            <p>Accuracy (media de 3 semillas), CE → KD: ResNet-20 35.6 → 43.1&nbsp;%; ResNet-8 32.9 → 39.6&nbsp;%; CNN 32-64-128 35.7 → 42.1&nbsp;%; CNN 16-32-64 32.9 → 35.8&nbsp;%.</p>
+            <p>Accuracy (media de 3 semillas), CE → KD: ResNet-20 35.6 → 42.8&nbsp;%; ResNet-8 32.9 → 39.9&nbsp;%; CNN 32-64-128 35.7 → 41.8&nbsp;%; CNN 16-32-64 32.9 → 36.0&nbsp;%.</p>
             <p>T = 4 y α = 0.9 se fijaron antes de correr: son los valores habituales en CIFAR-100. No se eligieron mirando estos resultados.</p>
             <p>Es el experimento de Hinton et al. (2015) con el 3&nbsp;% de los datos de voz: con etiquetas duras el modelo sobreajustó (44.5&nbsp;%), con las blandas del profesor llegó a 57.0&nbsp;%. Las etiquetas blandas funcionan como regularizador: cada imagen trae información sobre las 100 clases, no solo sobre la correcta.</p>
             <p>El alumno más chico es el que menos gana: le falta capacidad para aprovechar lo que le enseña el profesor.</p>
@@ -327,13 +327,13 @@
         <div style="font-size: 0.6em; text-align: left;">
             <p style="margin: 0.3rem 0 0;">Con las 50&nbsp;000 imágenes, los mismos <span style="color: #ff79c6;">T = 4 y α =
                 0.9</span> le hacen <strong>perder</strong> accuracy a los tres alumnos más chicos (hasta −4.9 puntos). Con
-                <span style="color: #50fa7b;">T = 2 y α = 0.5</span>, KD gana en promedio en los cuatro, pero poco: de +0.5 a +0.8 puntos, del orden del desvío entre semillas.</p>
+                <span style="color: #50fa7b;">T = 2 y α = 0.5</span>, KD gana en promedio en los cuatro, pero poco: de +0.1 a +1.0 puntos, del orden del desvío entre semillas.</p>
             <p class="fragment" style="margin-top: 0.4rem; color: #ffb86c;">Con todos los datos, lo que el profesor agrega es poco, y
                 a un alumno chico le cuesta imitarlo: conviene que lo imite menos (α más bajo) y una T más baja.</p>
         </div>
         <aside class="notes">
-            <p>Accuracy (media de 3 semillas): ResNet-20 CE 66.7&nbsp;%, KD T = 4 67.0&nbsp;%, KD T = 2 67.5&nbsp;%; ResNet-8 57.2, 53.0 y 57.8&nbsp;%; CNN 32-64-128 55.9, 52.4 y 56.6&nbsp;%; CNN 16-32-64 46.5, 41.6 y 47.1&nbsp;%.</p>
-            <p>Con T = 2 y α = 0.5, las 3 semillas de KD quedan arriba de las 3 de CE solo en uno de los cuatro alumnos (CNN 32-64-128). Diferencias de medio punto están cerca del desvío entre semillas (0.2 a 0.9): por eso la confirmamos con semillas nuevas (siguiente diapo).</p>
+            <p>Accuracy (media de 3 semillas): ResNet-20 CE 66.8&nbsp;%, KD T = 4 67.2&nbsp;%, KD T = 2 67.4&nbsp;%; ResNet-8 57.0, 53.0 y 57.1&nbsp;%; CNN 32-64-128 55.9, 52.4 y 57.0&nbsp;%; CNN 16-32-64 46.5, 41.6 y 47.0&nbsp;%.</p>
+            <p>Con T = 2 y α = 0.5, las 3 semillas de KD quedan arriba de las 3 de CE solo en uno de los cuatro alumnos (CNN 32-64-128). Diferencias de menos de un punto están cerca del desvío entre semillas (0.2 a 0.6): por eso la confirmamos con semillas nuevas (siguiente diapo).</p>
             <p>Es la brecha de capacidad de Cho y Hariharan (2019): un alumno mucho más chico no puede seguir al profesor, e imitarlo de más le quita lo que aprende de las etiquetas. La ResNet-20, el alumno más grande, es el único que no pierde con T = 4 y α = 0.9 (+0.3, dentro del ruido).</p>
         </aside>
     </section>
@@ -646,7 +646,7 @@
                     <tr><td style="padding: 0.3rem;"><strong>Profesor</strong></td><td style="padding: 0.3rem;">3 a 5 puntos arriba del alumno</td><td style="padding: 0.3rem;">13 a 33 puntos arriba</td><td style="padding: 0.3rem;">Claramente mejor, pero no tanto que el alumno no lo pueda seguir (<a href="https://arxiv.org/abs/1910.01348" target="_blank" rel="noopener">Cho y Hariharan, 2019</a>)</td></tr>
                     <tr><td style="padding: 0.3rem;"><strong>Entrenamiento</strong></td><td style="padding: 0.3rem;">10 épocas, sin augmentation</td><td style="padding: 0.3rem;">60 épocas; profesor y alumno ven la misma imagen aumentada</td><td style="padding: 0.3rem;">Largo, con el profesor viendo la misma imagen aumentada que el alumno (<a href="https://arxiv.org/abs/2106.05237" target="_blank" rel="noopener">Beyer et al., 2022</a>)</td></tr>
                     <tr><td style="padding: 0.3rem;"><strong>Datos</strong></td><td style="padding: 0.3rem;">Todos etiquetados</td><td style="padding: 0.3rem;">Todos, o solo 5&nbsp;000 (el profesor vio las 50&nbsp;000)</td><td style="padding: 0.3rem;">Pocos con etiqueta, o muchos sin etiquetar que etiqueta el profesor (<a href="https://doi.org/10.1145/1150402.1150464" target="_blank" rel="noopener">Buciluǎ et al., 2006</a>)</td></tr>
-                    <tr style="border-top: 1px solid #44475a;"><td style="padding: 0.3rem;"><strong>Resultado</strong></td><td style="padding: 0.3rem;">Dentro del ruido</td><td style="padding: 0.3rem;">5&nbsp;000: de +2.9 a +7.5 puntos. 50&nbsp;000: de +0.5 a +0.8, y solo con T y α bajos</td><td style="padding: 0.3rem;"></td></tr>
+                    <tr style="border-top: 1px solid #44475a;"><td style="padding: 0.3rem;"><strong>Resultado</strong></td><td style="padding: 0.3rem;">Dentro del ruido</td><td style="padding: 0.3rem;">5&nbsp;000: de +3.2 a +7.2 puntos. 50&nbsp;000: de +0.1 a +1.0, y solo con T y α bajos</td><td style="padding: 0.3rem;"></td></tr>
                 </tbody>
             </table>
             <p style="margin-top: 0.6rem; text-align: left;">Aun cuando KD mejora al alumno, y aunque el alumno tenga capacidad de
@@ -671,7 +671,7 @@
                 <div style="flex: 1; background: rgba(255,85,85,0.1); padding: 0.7rem; border-radius: 0.5rem;">
                     <p style="margin: 0 0 0.3rem;"><strong style="color: #ff5555;">Brecha de capacidad</strong></p>
                     <p style="margin: 0 0 0.4rem;">Un profesor mucho más grande no siempre da un alumno mejor (<a href="https://arxiv.org/abs/1910.01348" target="_blank" rel="noopener">Cho y Hariharan, 2019</a>).</p>
-                    <p style="margin: 0 0 0.4rem;">En <code>script02.py</code>, con T = 4 y α = 0.9, los tres alumnos más chicos pierden de 3.5 a 4.9 puntos.</p>
+                    <p style="margin: 0 0 0.4rem;">En <code>script02.py</code>, con T = 4 y α = 0.9, los tres alumnos más chicos pierden de 3.6 a 4.9 puntos.</p>
                     <p style="margin: 0;"><em>Teacher assistants</em>: destilar en pasos, de grande a mediano y de mediano a chico (<a href="https://arxiv.org/abs/1902.03393" target="_blank" rel="noopener">Mirzadeh et al., 2020</a>). Cho y Hariharan proponen otra cosa: frenar antes el entrenamiento del profesor.</p>
                 </div>
                 <div style="flex: 1; background: rgba(255,184,108,0.1); padding: 0.7rem; border-radius: 0.5rem;">
@@ -802,7 +802,7 @@
             <li style="margin-bottom: 0.4rem;">En Fashion MNIST (10 clases, entrenamientos cortos), KD <strong>no mejoró la
                 accuracy</strong> más allá del ruido entre semillas, aunque el alumno imitó más al profesor.</li>
             <li style="margin-bottom: 0.4rem;">En CIFAR-100, con alumnos de 40 a 370 veces más chicos que el profesor: con
-                5&nbsp;000 imágenes KD ganó <strong>de +2.9 a +7.5 puntos</strong>; con las 50&nbsp;000, de +0.5 a +0.8,
+                5&nbsp;000 imágenes KD ganó <strong>de +3.2 a +7.2 puntos</strong>; con las 50&nbsp;000, de +0.1 a +1.0,
                 y solo bajando T y α (con los valores habituales, los más chicos perdían). Esas T y α valen para ese caso.</li>
             <li style="margin-bottom: 0.4rem;">Después de comprimir, el modelo original puede hacer de profesor en el
                 fine-tuning, incluso <strong>sin etiquetas</strong>.</li>

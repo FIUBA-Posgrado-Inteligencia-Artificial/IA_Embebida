@@ -109,6 +109,14 @@ def media_std(v):
     return v.mean(), (v.std(ddof=1) if len(v) > 1 else 0.0)
 
 
+def diferencias_por_semilla(kd, ce):
+    """KD − CE de cada semilla, en %, emparejando por número de semilla (no por posición en la lista)."""
+    acc_ce = dict(zip(ce["semillas"], ce["acc"]))
+    if sorted(kd["semillas"]) != sorted(acc_ce):
+        raise ValueError(f"KD y CE no tienen las mismas semillas: {kd['semillas']} y {ce['semillas']}")
+    return np.array([100 * (a - acc_ce[s]) for s, a in zip(kd["semillas"], kd["acc"])])
+
+
 def barra(ax, x, valores, color, ancho, etiqueta=None, escala=100, formato="{:.1f} %", margen=0.35):
     """Barra con la media, desvío entre semillas y un punto por semilla (por defecto, en %)."""
     m, s = media_std(valores)
@@ -328,7 +336,7 @@ def figura_c100_diferencias(c100, pares, titulo, ylim, nombre):
         v = c100["alumnos"][a]["variantes"]
         for j, (kd, ce, color, etiqueta) in enumerate(pares):
             x = i + (j - (len(pares) - 1) / 2) * ancho
-            d = 100 * (np.array(v[kd]["acc"]) - np.array(v[ce]["acc"]))
+            d = diferencias_por_semilla(v[kd], v[ce])
             m, s = media_std(d / 100)
             m, s = 100 * m, 100 * s
             ax.bar(x, m, ancho * 0.9, color=color, alpha=0.85, label=etiqueta if i == 0 else None, zorder=2)

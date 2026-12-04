@@ -135,7 +135,36 @@ def test_profesor_de_prueba_no_queda_como_el_de_entrenados(rutas, monkeypatch):
     # las corridas de KD de esa prueba usan ese profesor, y el alumno tampoco va a entrenados/
     _main(monkeypatch, "--alumno", "cnn_16_32_64", "--variante", "kd_todos_t2", "--epocas_profesor", "1")
     assert list((rutas / "outputs").rglob("kd_todos_t2_s0.json"))
-    assert not (script02.ENTRENADOS / "cnn_16_32_64_kd_todos_t2.pth").exists()
+    assert not list(rutas.rglob("cnn_16_32_64_kd_todos_t2*.pth"))
+
+
+def test_corrida_de_verdad_guarda_el_alumno_de_cada_semilla(rutas, monkeypatch):
+    for s in ("0", "1"):
+        _main(monkeypatch, "--alumno", "cnn_16_32_64", "--variante", "ce_pocos", "--semilla", s)
+    assert sorted(f.name for f in script02.ENTRENADOS.glob("*.pth")) == [
+        "cnn_16_32_64_ce_pocos_s0.pth", "cnn_16_32_64_ce_pocos_s1.pth"]
+
+
+def test_evaluar_muestra_cada_semilla_y_la_media(rutas, monkeypatch, capsys):
+    for s in ("0", "1"):
+        _main(monkeypatch, "--alumno", "cnn_16_32_64", "--variante", "ce_pocos", "--semilla", s)
+    # con datos falsos todo da 0 %: cada archivo devuelve una accuracy conocida
+    valores = {"cnn_16_32_64_ce_pocos_s0.pth": 0.5710, "cnn_16_32_64_ce_pocos_s1.pth": 0.5750}
+    cargar = script02.cargar
+
+    def cargar_marcado(nombre, archivo, dev):
+        m = cargar(nombre, archivo, dev)
+        m.archivo = Path(archivo).name
+        return m
+    monkeypatch.setattr(script02, "cargar", cargar_marcado)
+    monkeypatch.setattr(script02, "acc", lambda m, X, y, **k: valores[m.archivo])
+    capsys.readouterr()
+    _main(monkeypatch, "--evaluar")
+    filas = [l for l in capsys.readouterr().out.splitlines() if l.startswith("cnn_16_32_64")]
+    assert len(filas) == 1  # una fila por alumno y variante, con las semillas que haya
+    assert filas[0].split()[1] == "ce_pocos"
+    assert "57.10" in filas[0] and "57.50" in filas[0]
+    assert filas[0].rstrip().endswith("57.30 ± 0.28")  # media y desvío (ddof = 1) de las dos semillas
 
 
 def test_juntar_con_faltantes_no_pisa_el_json_final(rutas, monkeypatch):
