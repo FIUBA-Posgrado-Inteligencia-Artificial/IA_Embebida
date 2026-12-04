@@ -1,393 +1,224 @@
 """
-Sección 11 — Knowledge Distillation: Feature-based KD (Avanzado)
-=================================================================
-Implementa destilación basada en características (feature-based KD):
-el Student imita no sólo las predicciones finales del Teacher (response-based,
-script01.py), sino también sus representaciones internas (feature maps).
+Sección 12 — Knowledge Distillation: KD por activaciones (FitNets) (Avanzado)
+=============================================================================
+El alumno imita una capa intermedia del profesor, no solo sus salidas.
+  - Profesor: CNN de 3 convoluciones (32, 64, 128) y 2 lineales.
+  - Alumno: CNN chica (8, 16, 32 canales + 1 lineal).
+  - Capa imitada: conv2. El profesor tiene 64 canales de 14x14 y el alumno 16 de 14x14.
 
-Fundamento (Romero et al. 2015 — FitNets):
-  L_total = (1-λ) · CE(student_logits, labels)
-           + λ    · MSE(student_hint, teacher_hint.detach())
+Como los canales no coinciden, un proyector (conv 1x1, 16 -> 64) lleva la activación
+del alumno al espacio del profesor. La pérdida de activaciones es el MSE relativo
+entre esa proyección y la activación del profesor. El proyector se entrena junto con el
+alumno y se descarta al terminar: no se despliega.
 
-  donde teacher_hint y student_hint son feature maps de capas intermedias
-  seleccionadas (las "hint layers"). Si las dimensiones difieren, se usa
-  una capa de proyección lineal (regressor).
+Nota: el FitNets original entrena en dos etapas (primero la capa intermedia, después
+las salidas). Acá es una sola etapa, para que todas las variantes tengan las mismas épocas.
 
-Arquitecturas:
-  Teacher:  CNN  Conv(1→6)→Pool→Conv(6→16)→Pool→FC(256→120→84→10)
-  Student:  MLP  Flatten→FC(784→64→32→16→10)
-  Hint (Teacher): salida de la segunda Conv (antes del pool) → (16, 4, 4)
-  Hint (Student): salida de la capa FC(784→64) → (64,) → proyectada a (16,4,4)
+Variantes (mismas épocas, optimizador Adam, LR, datos y semillas; solo cambia la pérdida):
+  - sin_kd:               CE
+  - salidas:              KD por salidas (T=4, α=0.7)
+  - activaciones:         CE + β · pérdida de activaciones
+  - salidas_activaciones: KD por salidas + β · pérdida de activaciones
 
-Comparación:
-  - MLP Baseline (sin KD)
-  - KD response-based (T=4, α=0.7)   — referencia del script01.py
-  - KD feature-based  (λ=0.5)        — este script
+Además mide cuánto se parece el mapa de atención del alumno al del profesor en conv2
+(coseno medio sobre todo el test) y guarda los mapas de una Camisa para las figuras.
+El profesor se calcula en cada paso. No genera figuras: las hace kd_figuras.py a partir del JSON.
 
 Uso:
     cd examples/knowledge_distillation
-    uv run python script02.py
+    uv run python script02.py        # guarda outputs/kd_activaciones.json
 """
 
-import os
+import time
+from pathlib import Path
 
-import matplotlib.pyplot as plt
-import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from pytorch_utils import (
-    count_parameters,
-    evaluate,
-    get_dataloaders,
-    get_device,
-    model_size_kb,
-    print_model_stats,
-    save_results,
-    train,
-    train_epoch,
+from kd_utils import (
+    CNNChica,
+    activaciones,
+    datos_en_memoria,
+    entrenar,
+    logits_de,
+    mapa_atencion,
+    media_desvio,
+    obtener_profesor,
+    perdida_activaciones,
+    perdida_kd,
 )
+from pytorch_utils import count_macs, count_parameters, evaluate, save_results, set_reproducibility
+from script01 import elegir_ejemplos
 
-OUTPUT_DIR       = "outputs"
-EPOCHS_TEACHER   = 10
-EPOCHS_STUDENT   = 10
-BATCH_SIZE       = 256
-LR               = 1e-3
-LAMBDA_FEAT      = 0.5   # peso de la pérdida de feature matching
+EPOCHS_PROFESOR = 10
+EPOCHS = 10
+LR = 1e-3
+BATCH = 256
+T = 4.0
+ALPHA = 0.7
+BETA = 1.0
+CAPA_HINT = "conv2"
+SEMILLAS = [0, 1, 2]
+OUTPUT_DIR = Path(__file__).resolve().parent / "outputs"
 
-
-# ---------------------------------------------------------------------------
-# Arquitecturas
-# ---------------------------------------------------------------------------
-
-class TeacherCNN(nn.Module):
-    """
-    CNN Teacher con hook points para exponer feature maps intermedias.
-    Misma arquitectura que script01.py.
-    """
-    def __init__(self):
-        super().__init__()
-        self.conv1 = nn.Sequential(nn.Conv2d(1, 6, 5), nn.ReLU(), nn.MaxPool2d(2))
-        # Hint layer: salida de conv2 ANTES del pool → shape (16, 4, 4) con input 28×28
-        self.conv2 = nn.Conv2d(6, 16, 5)
-        self.relu2 = nn.ReLU()
-        self.pool2 = nn.MaxPool2d(2)
-        self.classifier = nn.Sequential(
-            nn.Flatten(),
-            nn.Linear(256, 120), nn.ReLU(),
-            nn.Linear(120, 84),  nn.ReLU(),
-            nn.Linear(84, 10),
-        )
-
-    def forward(self, x):
-        x = self.conv1(x)                    # → (B, 6, 12, 12)
-        feat = self.relu2(self.conv2(x))     # → (B, 16, 8, 8)  ← hint antes del pool
-        x = self.pool2(feat)                 # → (B, 16, 4, 4)
-        x = self.classifier(x)
-        return x, feat  # retorna logits Y feature map de hint
-
-
-class StudentMLP(nn.Module):
-    """
-    MLP Student con una capa "hint" que será proyectada para imitar al Teacher.
-    Misma arquitectura que script01.py más una capa de hint.
-    """
-    def __init__(self):
-        super().__init__()
-        self.flatten = nn.Flatten()
-        self.fc1 = nn.Linear(784, 64)   # ← hint layer (salida antes de ReLU)
-        self.relu1 = nn.ReLU()
-        self.fc2 = nn.Linear(64, 32)
-        self.relu2 = nn.ReLU()
-        self.fc3 = nn.Linear(32, 16)
-        self.relu3 = nn.ReLU()
-        self.fc4 = nn.Linear(16, 10)
-
-    def forward(self, x):
-        x = self.flatten(x)
-        hint = self.relu1(self.fc1(x))   # (B, 64) ← hint
-        x = self.relu2(self.fc2(hint))
-        x = self.relu3(self.fc3(x))
-        x = self.fc4(x)
-        return x, hint
-
-
-class HintProjector(nn.Module):
-    """
-    Proyecta el hint del Student (B, 64) al mismo espacio que el hint del Teacher
-    (B, 16, 8, 8) → aplanado (B, 16*8*8 = 1024).
-    Usamos una proyección lineal simple para mantenerlo entrenable.
-    """
-    def __init__(self, student_hint_dim: int = 64, teacher_hint_dim: int = 16 * 8 * 8):
-        super().__init__()
-        self.proj = nn.Linear(student_hint_dim, teacher_hint_dim)
-
-    def forward(self, student_hint):
-        return self.proj(student_hint)
+VARIANTES = ["sin_kd", "salidas", "activaciones", "salidas_activaciones"]
+USAN_ACTIVACIONES = ("activaciones", "salidas_activaciones")
 
 
 # ---------------------------------------------------------------------------
-# Training con KD response-based (referencia)
+# Proyector, pasos de entrenamiento y métricas
 # ---------------------------------------------------------------------------
 
-class KDLossResponse(nn.Module):
-    def __init__(self, temperature=4.0, alpha=0.7):
-        super().__init__()
-        self.T = temperature; self.alpha = alpha
-        self.ce = nn.CrossEntropyLoss()
 
-    def forward(self, s_logits, t_logits, labels):
-        loss_hard = self.ce(s_logits, labels)
-        s_soft = F.log_softmax(s_logits / self.T, dim=1)
-        t_soft = F.softmax(t_logits   / self.T, dim=1)
-        loss_soft = F.kl_div(s_soft, t_soft, reduction="batchmean") * (self.T ** 2)
-        return (1 - self.alpha) * loss_hard + self.alpha * loss_soft
+def Proyector(c_alumno: int, c_profesor: int) -> nn.Module:
+    """Conv 1x1 que lleva los canales del alumno a los del profesor. Solo se usa al entrenar."""
+    return nn.Conv2d(c_alumno, c_profesor, 1)
 
 
-def train_response_kd(student, teacher, train_loader, test_loader, epochs, device):
-    """Entrena student con KD response-based (soft targets)."""
-    student = student.to(device)
-    teacher.eval()
-    optimizer = torch.optim.Adam(student.parameters(), lr=LR)
-    kd_loss = KDLossResponse(temperature=4.0, alpha=0.7)
-    history = []
-    for epoch in range(1, epochs + 1):
-        student.train()
-        total_loss, correct, total = 0.0, 0, 0
-        for X, y in train_loader:
-            X, y = X.to(device), y.to(device)
-            optimizer.zero_grad()
-            s_logits, _ = student(X)
+def paso_variante(nombre: str, alumno, profesor, proyector):
+    """Paso de entrenamiento de una variante. El profesor se calcula en cada paso, sin gradiente."""
+    if nombre not in VARIANTES:
+        raise ValueError(f"Variante desconocida: {nombre}")
+    if nombre in USAN_ACTIVACIONES and proyector is None:
+        raise ValueError(f"La variante {nombre} necesita un proyector.")
+
+    def paso(X, y, idx):
+        if nombre == "sin_kd":
+            return F.cross_entropy(alumno(X), y)
+        if nombre == "salidas":
             with torch.no_grad():
-                t_logits, _ = teacher(X)
-            loss = kd_loss(s_logits, t_logits, y)
-            loss.backward()
-            optimizer.step()
-            total_loss += loss.item() * X.size(0)
-            correct    += (s_logits.argmax(1) == y).sum().item()
-            total      += X.size(0)
-        te_acc = evaluate_student(student, test_loader, device)
-        history.append({"epoch": epoch, "test_acc": te_acc})
-        print(f"  Epoch {epoch:2d}/{epochs}  loss={total_loss/total:.4f}  test_acc={te_acc:.4f}")
-    return history
+                logits_p = profesor(X)
+            return perdida_kd(alumno(X), logits_p, y, T, ALPHA)
+        with torch.no_grad():
+            logits_p, (act_p,) = activaciones(profesor, X, [CAPA_HINT])
+        logits_a, (act_a,) = activaciones(alumno, X, [CAPA_HINT])
+        hint = perdida_activaciones(proyector(act_a), act_p)
+        base = F.cross_entropy(logits_a, y) if nombre == "activaciones" else perdida_kd(logits_a, logits_p, y, T, ALPHA)
+        return base + BETA * hint
+
+    return paso
 
 
-# ---------------------------------------------------------------------------
-# Training con KD feature-based
-# ---------------------------------------------------------------------------
-
-def train_feature_kd(student, teacher, projector, train_loader, test_loader,
-                     epochs, lam, device):
-    """
-    Entrena student con feature-based KD:
-      L = (1-λ)·CE(student_logits, labels) + λ·MSE(proj(student_hint), teacher_hint_flat)
-    """
-    student   = student.to(device)
-    projector = projector.to(device)
-    teacher.eval()
-    optimizer = torch.optim.Adam(
-        list(student.parameters()) + list(projector.parameters()), lr=LR
-    )
-    ce_loss = nn.CrossEntropyLoss()
-    history = []
-
-    for epoch in range(1, epochs + 1):
-        student.train()
-        projector.train()
-        total_loss, correct, total = 0.0, 0, 0
-        for X, y in train_loader:
-            X, y = X.to(device), y.to(device)
-            optimizer.zero_grad()
-
-            s_logits, s_hint = student(X)
-            with torch.no_grad():
-                _, t_hint = teacher(X)
-
-            # Proyectar hint del student al espacio del teacher
-            s_hint_proj = projector(s_hint)                    # (B, 16*8*8)
-            t_hint_flat = t_hint.flatten(1)                    # (B, 16*8*8)
-
-            loss_ce   = ce_loss(s_logits, y)
-            loss_feat = F.mse_loss(s_hint_proj, t_hint_flat.detach())
-            loss      = (1 - lam) * loss_ce + lam * loss_feat
-
-            loss.backward()
-            optimizer.step()
-            total_loss += loss.item() * X.size(0)
-            correct    += (s_logits.argmax(1) == y).sum().item()
-            total      += X.size(0)
-
-        te_acc = evaluate_student(student, test_loader, device)
-        history.append({"epoch": epoch, "test_acc": te_acc})
-        print(f"  Epoch {epoch:2d}/{epochs}  loss={total_loss/total:.4f}  test_acc={te_acc:.4f}")
-
-    return history
+@torch.no_grad()
+def parecido(alumno, profesor, test_loader) -> float:
+    """Coseno medio entre los mapas de atención de alumno y profesor en CAPA_HINT, sobre todo el test."""
+    alumno.eval()
+    profesor.eval()
+    total, n = 0.0, 0
+    for X, _ in test_loader:
+        ma = mapa_atencion(activaciones(alumno, X, [CAPA_HINT])[1][0])
+        mp = mapa_atencion(activaciones(profesor, X, [CAPA_HINT])[1][0])
+        total += (ma * mp).sum(dim=1).sum().item()
+        n += len(X)
+    return total / n
 
 
-def evaluate_student(student: nn.Module, loader, device) -> float:
-    student.eval()
-    correct, total = 0, 0
-    with torch.no_grad():
-        for X, y in loader:
-            X, y = X.to(device), y.to(device)
-            logits, _ = student(X)
-            correct += (logits.argmax(1) == y).sum().item()
-            total   += X.size(0)
-    return correct / total
+def entrenar_variante(nombre, semilla, profesor, train_loader, test_loader, c_profesor):
+    """Entrena un alumno nuevo con una variante. Devuelve (accuracy final, parecido, alumno)."""
+    set_reproducibility(semilla)
+    alumno = CNNChica()
+    proyector = Proyector(alumno.conv2.out_channels, c_profesor) if nombre in USAN_ACTIVACIONES else None
+    extra = list(proyector.parameters()) if proyector is not None else []
+    # Crear el proyector consume números aleatorios: se vuelve a fijar la semilla para que
+    # todas las variantes de esta semilla vean los batches en el mismo orden.
+    set_reproducibility(semilla)
+    accs = entrenar(alumno, train_loader, test_loader, EPOCHS, LR,
+                    paso_variante(nombre, alumno, profesor, proyector), extra=extra)
+    return accs[-1], parecido(alumno, profesor, test_loader), alumno
+
+
+def fmt(valores, pct=True):
+    m, d = media_desvio(valores)
+    return f"{100 * m:.2f} ± {100 * d:.2f} %" if pct else f"{m:.3f} ± {d:.3f}"
+
+
+@torch.no_grad()
+def mapa_14x14(modelo, x):
+    modelo.eval()
+    return mapa_atencion(activaciones(modelo, x, [CAPA_HINT])[1][0])[0].reshape(14, 14).tolist()
 
 
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
+
 def main():
-    device = get_device()
-    train_loader, test_loader = get_dataloaders(BATCH_SIZE)
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
-    results = {}
+    set_reproducibility(42)
+    print("=" * 70)
+    print("Sección 12 — KD por activaciones (FitNets)")
+    print("=" * 70)
 
-    # ------------------------------------------------------------------
-    # 1. Entrenar Teacher
-    # ------------------------------------------------------------------
-    print("\n" + "="*60)
-    print("PASO 1 — Entrenando Teacher CNN")
-    print("="*60)
-    teacher = TeacherCNN().to(device)
+    train_loader, test_loader, _ = datos_en_memoria(BATCH)
+    X_test, y_test = test_loader.dataset.tensors
 
-    # Wrapper para train() de pytorch_utils (espera forward(x) → logits)
-    class TeacherWrapper(nn.Module):
-        def __init__(self, m): super().__init__(); self.m = m
-        def forward(self, x): logits, _ = self.m(x); return logits
+    print("\n[1] Profesor")
+    profesor = obtener_profesor(train_loader, test_loader, EPOCHS_PROFESOR, LR)
+    acc_profesor = evaluate(profesor, test_loader, torch.device("cpu"))
+    p_params, p_macs = sum(p.numel() for p in profesor.parameters()), count_macs(profesor)
+    c_profesor = profesor.get_submodule(CAPA_HINT).out_channels
+    ref = CNNChica()
+    c_alumno = ref.get_submodule(CAPA_HINT).out_channels
+    proyector_params = count_parameters(Proyector(c_alumno, c_profesor))
+    print(f"Profesor: acc {100 * acc_profesor:.2f} %  params {p_params:,}  MACs {p_macs:,}")
+    print(f"Alumno: params {count_parameters(ref):,}  MACs {count_macs(ref):,}")
+    print(f"Capa imitada {CAPA_HINT}: profesor {c_profesor}x14x14, alumno {c_alumno}x14x14, "
+          f"proyector {proyector_params:,} params")
 
-    tw = TeacherWrapper(teacher).to(device)
-    train(tw, train_loader, test_loader, epochs=EPOCHS_TEACHER, lr=LR, device=device)
-    teacher_acc = evaluate_student(teacher, test_loader, device)
-    print(f"\nTeacher acc: {teacher_acc:.4f}  Paráms: {count_parameters(teacher):,}")
-    results["teacher"] = {"acc": round(teacher_acc, 4), "params": count_parameters(teacher)}
-
-    # ------------------------------------------------------------------
-    # 2. Baseline MLP (sin KD)
-    # ------------------------------------------------------------------
-    print("\n" + "="*60)
-    print("PASO 2 — Baseline MLP (sin KD)")
-    print("="*60)
-    student_base = StudentMLP().to(device)
-
-    class StudentWrapper(nn.Module):
-        def __init__(self, m): super().__init__(); self.m = m
-        def forward(self, x): logits, _ = self.m(x); return logits
-
-    sw = StudentWrapper(student_base).to(device)
-    train(sw, train_loader, test_loader, epochs=EPOCHS_STUDENT, lr=LR, device=device)
-    base_acc = evaluate_student(student_base, test_loader, device)
-    print(f"\nBaseline MLP acc: {base_acc:.4f}  Paráms: {count_parameters(student_base):,}")
-    results["baseline_mlp"] = {"acc": round(base_acc, 4), "params": count_parameters(student_base)}
-
-    # ------------------------------------------------------------------
-    # 3. KD Response-based (referencia, script01)
-    # ------------------------------------------------------------------
-    print("\n" + "="*60)
-    print("PASO 3 — KD Response-based (T=4, α=0.7) [referencia]")
-    print("="*60)
-    student_resp = StudentMLP().to(device)
-    train_response_kd(student_resp, teacher, train_loader, test_loader,
-                      EPOCHS_STUDENT, device)
-    resp_acc = evaluate_student(student_resp, test_loader, device)
-    print(f"\nKD Response-based acc: {resp_acc:.4f}  Δbaseline: {resp_acc-base_acc:+.4f}")
-    results["kd_response"] = {"acc": round(resp_acc, 4), "params": count_parameters(student_resp)}
-
-    # ------------------------------------------------------------------
-    # 4. KD Feature-based (este script)
-    # ------------------------------------------------------------------
-    print("\n" + "="*60)
-    print("PASO 4 — KD Feature-based (λ=0.5)")
-    print("  Student hint:   salida de fc1 (B, 64)")
-    print("  Teacher hint:   salida de conv2+ReLU antes del pool (B, 16, 8, 8)")
-    print("  Proyector:      Linear(64 → 16*8*8 = 1024)")
-    print("="*60)
-    student_feat = StudentMLP().to(device)
-    projector    = HintProjector(student_hint_dim=64,
-                                  teacher_hint_dim=16 * 8 * 8).to(device)
-    hist_feat = train_feature_kd(student_feat, teacher, projector,
-                                  train_loader, test_loader,
-                                  EPOCHS_STUDENT, LAMBDA_FEAT, device)
-    feat_acc = evaluate_student(student_feat, test_loader, device)
-    print(f"\nKD Feature-based acc: {feat_acc:.4f}  Δbaseline: {feat_acc-base_acc:+.4f}")
-    results["kd_feature"] = {
-        "acc": round(feat_acc, 4),
-        "params": count_parameters(student_feat),
-        "lambda": LAMBDA_FEAT,
+    res = {
+        "config": {
+            "capa_hint": CAPA_HINT, "forma_profesor": [c_profesor, 14, 14], "forma_alumno": [c_alumno, 14, 14],
+            "beta": BETA, "T": T, "alpha": ALPHA, "epocas": EPOCHS, "semillas": SEMILLAS,
+        },
+        "profesor": {"params": p_params, "macs": p_macs, "acc": acc_profesor},
+        "alumno": {"params": count_parameters(ref), "macs": count_macs(ref)},
+        "proyector_params": proyector_params,
+        "variantes": {},
     }
 
-    # ------------------------------------------------------------------
-    # 5. Tabla comparativa
-    # ------------------------------------------------------------------
-    print(f"\n{'='*60}")
-    print("TABLA COMPARATIVA")
-    print("="*60)
-    print(f"{'Modelo':<35} {'Acc':>8} {'Paráms':>10} {'Δbaseline':>10}")
-    print("-" * 65)
-    rows = [
-        ("Teacher CNN",                   teacher_acc, count_parameters(teacher),      None),
-        ("Baseline MLP (sin KD)",         base_acc,    count_parameters(student_base), 0.0),
-        ("KD Response-based (T=4, α=0.7)", resp_acc,   count_parameters(student_resp), resp_acc - base_acc),
-        ("KD Feature-based (λ=0.5)",      feat_acc,    count_parameters(student_feat), feat_acc - base_acc),
-    ]
-    for name, acc, params, delta in rows:
-        d_str = f"{delta:+.4f}" if delta is not None else "—"
-        print(f"  {name:<33} {acc:>8.4f} {params:>10,} {d_str:>10}")
+    print("\n[2] Variantes de KD")
+    modelos_seed0 = {}
+    tiempos = {}
+    for nombre in VARIANTES:
+        accs, pars = [], []
+        t0 = time.time()
+        for s in SEMILLAS:
+            print(f"\n--- {nombre} · semilla {s} ---")
+            acc, par, modelo = entrenar_variante(nombre, s, profesor, train_loader, test_loader, c_profesor)
+            accs.append(acc)
+            pars.append(par)
+            if s == SEMILLAS[0]:
+                modelos_seed0[nombre] = modelo
+        tiempos[nombre] = (time.time() - t0) / len(SEMILLAS)
+        res["variantes"][nombre] = {"acc": accs, "parecido": pars}
 
-    # ------------------------------------------------------------------
-    # 6. Gráficos
-    # ------------------------------------------------------------------
-    fig, axes = plt.subplots(1, 2, figsize=(12, 4))
+    print("\n[3] Mapas de atención de una Camisa")
+    ejemplo = elegir_ejemplos(logits_de(profesor, X_test), X_test, y_test)[0]
+    imagen = torch.tensor(ejemplo["imagen"])
+    x = ((imagen - 0.5) / 0.5)[None, None]
+    res["mapas"] = {
+        "imagen": ejemplo["imagen"],
+        "profesor": mapa_14x14(profesor, x),
+        "sin_kd": mapa_14x14(modelos_seed0["sin_kd"], x),
+        "activaciones": mapa_14x14(modelos_seed0["activaciones"], x),
+    }
 
-    # (a) Comparación de accuracy
-    ax = axes[0]
-    names = ["Teacher\nCNN", "Baseline\nMLP", "KD\nResponse", "KD\nFeature"]
-    accs  = [teacher_acc, base_acc, resp_acc, feat_acc]
-    colors = ["#4C72B0", "#DD8452", "#8be9fd", "#55A868"]
-    bars  = ax.bar(names, accs, color=colors)
-    ax.set_ylim(min(accs) - 0.05, 1.0)
-    ax.set_ylabel("Accuracy")
-    ax.set_title("Comparación de accuracy")
-    for bar, v in zip(bars, accs):
-        ax.text(bar.get_x() + bar.get_width()/2, v + 0.003, f"{v:.4f}",
-                ha="center", fontsize=8)
+    print("\n" + "=" * 70)
+    print(f"RESUMEN (media ± desvío, {len(SEMILLAS)} semillas, accuracy de test)")
+    print("=" * 70)
+    print(f"Profesor: {100 * acc_profesor:.2f} %  ({p_params:,} params)")
+    print(f"Alumno: {res['alumno']['params']:,} params")
+    print(f"\n{'variante':<22}{'accuracy':<18}{'parecido de mapas':<22}{'s por entrenamiento'}")
+    for nombre, r in res["variantes"].items():
+        print(f"{nombre:<22}{fmt(r['acc']):<18}{fmt(r['parecido'], pct=False):<22}{tiempos[nombre]:.0f}")
+    print(f"\nEl proyector suma {proyector_params:,} parámetros solo durante el entrenamiento. "
+          "No se despliega: el alumno final es el mismo.")
 
-    # (b) Curva de aprendizaje: feature-based
-    ax = axes[1]
-    feat_accs_hist = [h["test_acc"] for h in hist_feat]
-    ax.plot(range(1, len(feat_accs_hist) + 1), feat_accs_hist,
-            "o-", color="#55A868", label="KD Feature-based", linewidth=2)
-    ax.axhline(base_acc, color="#DD8452", linestyle="--", label=f"Baseline ({base_acc:.4f})")
-    ax.axhline(resp_acc, color="#8be9fd", linestyle=":",  label=f"KD Response ({resp_acc:.4f})")
-    ax.set_xlabel("Epoch")
-    ax.set_ylabel("Test Accuracy")
-    ax.set_title("Curva de aprendizaje: KD Feature-based")
-    ax.legend(fontsize=8)
-    ax.grid(axis="y", linestyle=":", alpha=0.5)
-
-    fig.suptitle("Knowledge Distillation: Response-based vs Feature-based\n"
-                 "Feature-based: el student imita representaciones internas del teacher",
-                 fontsize=10)
-    plt.tight_layout()
-    plot_path = os.path.join(OUTPUT_DIR, "kd_feature_resultados.png")
-    plt.savefig(plot_path, dpi=120, bbox_inches="tight")
-    print(f"\n[INFO] Gráfico guardado en '{plot_path}'")
-    plt.close()
-
-    save_results(os.path.join(OUTPUT_DIR, "kd_feature_resultados.json"), results)
-
-    print("\n[CONCLUSIÓN]")
-    print(f"  Baseline MLP:         {base_acc:.4f}")
-    print(f"  KD Response-based:    {resp_acc:.4f}  ({resp_acc-base_acc:+.4f})")
-    print(f"  KD Feature-based:     {feat_acc:.4f}  ({feat_acc-base_acc:+.4f})")
-    print(f"  Feature-based vs Response: {feat_acc-resp_acc:+.4f}")
-    print(f"\n  Al imitar representaciones intermedias, el student recibe señales")
-    print(f"  más ricas que sólo las predicciones finales, lo que puede mejorar")
-    print(f"  la transferencia del 'dark knowledge' del teacher.")
+    salida = OUTPUT_DIR / "kd_activaciones.json"
+    salida.parent.mkdir(parents=True, exist_ok=True)
+    save_results(str(salida), res)
+    print(f"\nGuardado en {salida}")
 
 
 if __name__ == "__main__":
