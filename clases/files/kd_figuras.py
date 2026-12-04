@@ -3,21 +3,25 @@
 Genera, con el estilo oscuro de las diapos:
   - diagramas: la idea (profesor grande y alumno chico), la pérdida de KD y la imitación de una capa
     intermedia (hint);
-  - con los datos de script01 (KD por salidas): etiquetas duras contra probabilidades del profesor,
-    efecto de la temperatura, magnitud del gradiente con y sin T², accuracy de los alumnos sin y con KD,
-    barrido de T, pocos datos y matrices de confusión;
-  - con los datos de script02 (KD por activaciones): mapas de atención y accuracy de las cuatro variantes.
+  - con los datos de script01 (KD por salidas, Fashion MNIST): etiquetas duras contra probabilidades del
+    profesor, efecto de la temperatura, magnitud del gradiente con y sin T² y accuracy de los alumnos sin y
+    con KD;
+  - con los datos de script02 (KD por salidas, CIFAR-100): diferencia de KD contra CE por alumno, con 5 000
+    y con 50 000 imágenes;
+  - con los datos de script03 (KD por activaciones): mapas de atención y accuracy de las cuatro variantes.
 
 Los resultados se muestran como media ± desvío entre semillas (ddof = 1), con los puntos de cada semilla.
 Leen los resultados de los ejemplos:
   examples/knowledge_distillation/outputs/kd_salidas.json      (script01.py)
-  examples/knowledge_distillation/outputs/kd_activaciones.json (script02.py)
+  examples/knowledge_distillation/outputs/kd_cifar100.json     (script02.py)
+  examples/knowledge_distillation/outputs/kd_activaciones.json (script03.py)
 
 Uso (desde presentations/):
     uv run --no-project --with matplotlib --with numpy python scripts/kd_figuras.py
 """
 
 import json
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -302,70 +306,62 @@ def figura_salidas(sal):
                    "kd-salidas.png", profesor_acc=sal["profesor"]["acc"])
 
 
-def figura_barrido_t(sal):
-    """Accuracy en función de la temperatura, contra el alumno sin KD."""
-    Ts = sorted(int(t) for t in sal["barrido_T"]["mlp"])
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), facecolor=BG)
-    for ax, k, nombre in zip(axes, ("cnn_chica", "mlp"), ("CNN chica", "MLP")):
-        ms = [media_std(sal["barrido_T"][k][str(t)]) for t in Ts]
-        m = np.array([a for a, _ in ms]) * 100
-        s = np.array([b for _, b in ms]) * 100
-        ref, ref_s = media_std(sal["alumnos"][k]["sin_kd"])
-        ax.axhspan(100 * (ref - ref_s), 100 * (ref + ref_s), color=CIAN, alpha=0.18, zorder=1)
-        ax.axhline(100 * ref, color=CIAN, linestyle="--", linewidth=1.8, label="Sin KD (media ± desvío)")
-        ax.errorbar(range(len(Ts)), m, yerr=s, color=VERDE, marker="o", linewidth=2.2, capsize=5,
-                    label="Con KD por salidas", zorder=3)
-        for i, t in enumerate(Ts):
-            ax.scatter([i] * len(sal["barrido_T"][k][str(t)]), 100 * np.array(sal["barrido_T"][k][str(t)]),
-                       s=14, color=BG, edgecolor=FG, linewidth=0.7, zorder=4)
-        ejes(ax, "Temperatura T", "Accuracy de test (%)")
-        ax.set_xticks(range(len(Ts)), [str(t) for t in Ts])
-        ax.set_ylim(*({"mlp": (83.5, 89.5), "cnn_chica": (85.0, 91.0)}[k]))   # mismo rango (6 puntos) en los dos
-        ax.set_title(nombre, color=FG, fontsize=12)
-        leyenda(ax, loc="lower left")
-    guardar(fig, "kd-barrido_t.png")
+# ---------------------------------------------------------------------------
+# script02: KD por salidas en CIFAR-100
+# ---------------------------------------------------------------------------
+
+NOMBRES_C100 = {"resnet20": "ResNet-20", "resnet8": "ResNet-8", "cnn_32_64_128": "CNN 32-64-128",
+                "cnn_16_32_64": "CNN 16-32-64"}
 
 
-def figura_pocos_datos(sal):
-    """Entrenando con el 10 % de los datos."""
-    frac = sal["config"]["fraccion_pocos"]
-    titulo = f"Entrenando con el {frac:.0%} de los datos (media ± desvío entre 3 semillas)".replace("%", " %")
-    figura_sin_con(sal["pocos_datos"], titulo, (70, 90), "kd-pocos_datos.png")
+def figura_c100_diferencias(c100, pares, titulo, ylim, nombre):
+    """KD menos CE con los mismos datos, por alumno, en puntos de accuracy.
+
+    Barra: media de las diferencias por semilla (cada semilla de KD contra la misma semilla de CE, que
+    parte de los mismos pesos y ve los batches en el mismo orden); línea: desvío; puntos: cada semilla.
+    """
+    alumnos = list(c100["alumnos"])
+    ancho = 0.8 / len(pares)
+    fig, ax = plt.subplots(figsize=(10, 4.4), facecolor=BG)
+    rng = np.random.default_rng(0)
+    for i, a in enumerate(alumnos):
+        v = c100["alumnos"][a]["variantes"]
+        for j, (kd, ce, color, etiqueta) in enumerate(pares):
+            x = i + (j - (len(pares) - 1) / 2) * ancho
+            d = 100 * (np.array(v[kd]["acc"]) - np.array(v[ce]["acc"]))
+            m, s = media_std(d / 100)
+            m, s = 100 * m, 100 * s
+            ax.bar(x, m, ancho * 0.9, color=color, alpha=0.85, label=etiqueta if i == 0 else None, zorder=2)
+            ax.errorbar(x, m, yerr=s, color=FG, capsize=5, linewidth=1.8, zorder=4)
+            ax.scatter(x + rng.uniform(-0.03, 0.03, len(d)), d, s=18, color=BG, edgecolor=FG, linewidth=0.8, zorder=5)
+            arriba = m >= 0
+            # Las accuracies tienen 2 decimales en %: redondear desde ahí (6.35 → 6.4, no 6.3 por el float).
+            m1 = Decimal(f"{m:.2f}").quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+            ax.text(x, m + (s + 0.25 if arriba else -s - 0.25), f"{m1:+}".replace("-", "−"), color=FG, ha="center",
+                    va="bottom" if arriba else "top", fontsize=10, zorder=6)
+    ax.axhline(0, color=FG, linewidth=1.2, zorder=3)
+    ejes(ax, "", "KD − CE (puntos de accuracy)")
+    ax.set_xticks(range(len(alumnos)), [f"{NOMBRES_C100[a]}\n{miles(c100['alumnos'][a]['params'])} parámetros"
+                                        for a in alumnos], fontsize=11)
+    ax.set_ylim(*ylim)
+    ax.set_title(titulo, color=FG, fontsize=11)
+    leyenda(ax, loc="lower left" if ylim[0] < -1 else "upper right")
+    guardar(fig, nombre)
 
 
-def figura_confusiones(sal):
-    """Errores (fuera de la diagonal) del profesor y del MLP sin y con KD, y su correlación con el profesor."""
-    c = sal["confusiones"]
-    mats = [("Profesor", np.array(c["profesor"]), None),
-            ("MLP sin KD", np.array(c["mlp_sin_kd"]), c["correlacion"]["sin_kd"]),
-            ("MLP con KD", np.array(c["mlp_con_kd"]), c["correlacion"]["con_kd"])]
-    vmax = max(np.where(np.eye(10, dtype=bool), 0, m).max() for _, m, _ in mats)
-    fig, axes = plt.subplots(1, 3, figsize=(15, 5.4), facecolor=BG)
-    im = None
-    for ax, (nombre, m, r) in zip(axes, mats):
-        err = np.where(np.eye(10, dtype=bool), 0, m)
-        im = ax.imshow(err, cmap="magma", vmin=0, vmax=vmax)
-        ax.set_xticks(range(10), CLASES, rotation=70, ha="right", fontsize=10, color=FG)
-        ax.set_yticks(range(10), CLASES, fontsize=10, color=FG)
-        ax.set_xlabel("Clase predicha", color=FG, fontsize=11)
-        ax.set_ylabel("Clase real", color=FG, fontsize=11)
-        for s in ax.spines.values():
-            s.set_color(GRID)
-        sub = "" if r is None else f"\ncorrelación con el profesor: {r:.2f}"
-        ax.set_title(nombre + sub, color=FG, fontsize=11)
-    cb = fig.colorbar(im, cax=fig.add_axes([0.94, 0.2, 0.014, 0.66]))
-    cb.set_label("Fracción de la clase real", color=FG)
-    cb.ax.yaxis.set_tick_params(color=FG, labelcolor=FG)
-    cb.outline.set_edgecolor(GRID)
-    fig.set_layout_engine("none")
-    fig.subplots_adjust(left=0.08, right=0.92, top=0.86, bottom=0.24, wspace=0.55)
-    fig.savefig(FIGURAS / "kd-confusiones.png", dpi=150, facecolor=BG)
-    plt.close(fig)
-    print("Figura guardada en: presentations/figures/kd-confusiones.png")
+def figura_c100_pocos(c100):
+    figura_c100_diferencias(c100, [("kd_pocos", "ce_pocos", VERDE, "KD con T = 4, α = 0.9")],
+                            "5 000 imágenes (50 por clase): KD − CE, 3 semillas", (0, 9.5), "kd-cifar100_pocos.png")
+
+
+def figura_c100_todos(c100):
+    figura_c100_diferencias(c100, [("kd_todos_t4", "ce_todos", ROSA, "KD con T = 4, α = 0.9"),
+                                   ("kd_todos_t2", "ce_todos", VERDE, "KD con T = 2, α = 0.5")],
+                            "50 000 imágenes: KD − CE, 3 semillas", (-6.5, 2.5), "kd-cifar100_todos.png")
 
 
 # ---------------------------------------------------------------------------
-# script02: KD por activaciones
+# script03: KD por activaciones
 # ---------------------------------------------------------------------------
 
 def figura_mapas(act):
@@ -413,6 +409,7 @@ def figura_activaciones(act):
 def main():
     sal = json.loads((SALIDAS / "kd_salidas.json").read_text())
     act = json.loads((SALIDAS / "kd_activaciones.json").read_text())
+    c100 = json.loads((SALIDAS / "kd_cifar100.json").read_text())
     figura_idea(sal)
     figura_perdida()
     figura_hint(act)
@@ -420,9 +417,8 @@ def main():
     figura_temperatura(sal)
     figura_t2(sal)
     figura_salidas(sal)
-    figura_barrido_t(sal)
-    figura_pocos_datos(sal)
-    figura_confusiones(sal)
+    figura_c100_pocos(c100)
+    figura_c100_todos(c100)
     figura_mapas(act)
     figura_activaciones(act)
 
