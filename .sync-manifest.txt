@@ -1,3 +1,4 @@
+.gitignore
 README.md
 clases/compresion_compresion.html
 clases/compresion_cuantizacion.html
