@@ -31,10 +31,15 @@ Uso:
     uv run python script02.py                # todo: profesor (si falta), 60 corridas y resumen
     uv run python script02.py --profesor     # solo el profesor
     uv run python script02.py --alumno resnet8 --variante kd_pocos --semilla 0   # una corrida
-    uv run python script02.py --juntar       # outputs/kd_cifar100.json con lo que haya
+    uv run python script02.py --juntar       # resumen; outputs/kd_cifar100.json si están todas
+    uv run python script02.py --alumno cnn_16_32_64 --variante kd_pocos --epocas 1   # probar el código
 
 Cada corrida deja su JSON en outputs/kd_cifar100/ y, si ya está, la saltea: se puede cortar y
-retomar, y correr varias a la vez en procesos distintos.
+retomar, y correr varias a la vez en procesos distintos. --juntar pisa outputs/kd_cifar100.json (el
+que viene con el repositorio) solo cuando están todas las corridas; si no, deja juntado.json en el
+directorio de las corridas. Con --epocas o --epocas_profesor distintos (para probar el código rápido)
+todo va a outputs/kd_cifar100_prueba_e<épocas>_p<épocas del profesor>/ y no se toca entrenados/. Una
+corrida de verdad de la semilla 0 sí reemplaza el modelo de entrenados/.
 """
 
 import argparse
@@ -167,13 +172,22 @@ def descargar_cifar100(root=DATASETS):
         local = root / f"cifar100_{parte}.parquet"
         if not local.exists():
             print(f"descargando CIFAR-100 {parte} ...", flush=True)
-            urllib.request.urlretrieve(HF_URL.format(split=parte), local)
+            _a_medias = local.with_name(local.name + ".part")  # si se corta, no queda un archivo roto
+            try:
+                urllib.request.urlretrieve(HF_URL.format(split=parte), _a_medias)
+            except BaseException:
+                _a_medias.unlink(missing_ok=True)
+                raise
+            _a_medias.replace(local)
         tabla = pq.read_table(local).to_pydict()
         col = "img" if "img" in tabla else "image"
         arrays[f"x_{parte}"] = np.stack([np.asarray(Image.open(io.BytesIO(d["bytes"])).convert("RGB"))
                                          for d in tabla[col]]).astype(np.uint8)
         arrays[f"y_{parte}"] = np.asarray(tabla["fine_label"], dtype=np.int64)
-    np.savez(destino, **arrays)
+    a_medias = destino.with_name(destino.name + ".part")
+    with open(a_medias, "wb") as f:
+        np.savez(f, **arrays)
+    a_medias.replace(destino)
     return destino
 
 
@@ -291,10 +305,25 @@ def cargar(nombre, archivo, dev):
     return m.to(dev, memory_format=torch.channels_last).eval()
 
 
+def dir_corridas(corridas, epocas, epocas_profesor):
+    """Con otras épocas (para probar el código), las corridas van a un directorio aparte: nunca se
+    mezclan con las de verdad ni las saltean."""
+    if epocas == EPOCAS and epocas_profesor == EPOCAS_PROFESOR:
+        return corridas
+    return corridas.with_name(f"{corridas.name}_prueba_e{epocas}_p{epocas_profesor}")
+
+
+def archivo_profesor(corridas):
+    """El profesor de una prueba (otras épocas) queda en su directorio; si no hay, el de entrenados/."""
+    local = corridas / "profesor_resnet18.pth"
+    return local if local.exists() else ENTRENADOS / "profesor_resnet18.pth"
+
+
 def correr_profesor(dev, epocas, corridas, datos):
-    """Entrena el profesor y lo guarda en entrenados/. Si ya está, solo lo evalúa."""
+    """Entrena el profesor y lo guarda en entrenados/ (con otras épocas, en el directorio de la prueba).
+    Si ya está, solo lo evalúa."""
     destino_json = corridas / "profesor.json"
-    archivo = ENTRENADOS / "profesor_resnet18.pth"
+    archivo = ENTRENADOS / "profesor_resnet18.pth" if epocas == EPOCAS_PROFESOR else corridas / "profesor_resnet18.pth"
     Xtr, ytr, Xte, yte = datos
     t0 = time.time()
     if archivo.exists():
@@ -329,8 +358,8 @@ def correr_alumno(dev, alumno, variante, semilla, epocas, corridas, datos):
     Xtr, ytr, Xte, yte = datos
     t0 = time.time()
     profesor = None
+    archivo = archivo_profesor(corridas)
     if v["T"] is not None:
-        archivo = ENTRENADOS / "profesor_resnet18.pth"
         if not archivo.exists():
             raise SystemExit(f"Falta el profesor ({archivo}): correr primero con --profesor")
         profesor = cargar("resnet18", archivo, dev).requires_grad_(False)
@@ -345,7 +374,8 @@ def correr_alumno(dev, alumno, variante, semilla, epocas, corridas, datos):
     m.to(dev, memory_format=torch.channels_last)
     curva = entrenar(m, X, y, Xte, yte, pasos_por(epocas), semilla, lr=LR, profesor=profesor,
                      T=v["T"] or 1.0, alpha=v["alpha"] or 0.0)
-    if semilla == SEMILLA_GUARDADA and epocas == EPOCAS:
+    profesor_oficial = profesor is None or archivo == ENTRENADOS / "profesor_resnet18.pth"
+    if semilla == SEMILLA_GUARDADA and epocas == EPOCAS and profesor_oficial:
         _guardar(m, ENTRENADOS / f"{alumno}_{variante}.pth")
     destino.parent.mkdir(parents=True, exist_ok=True)
     destino.write_text(json.dumps({"alumno": alumno, "variante": variante, "semilla": semilla, "epocas": epocas,
@@ -449,11 +479,15 @@ def main():
     ap.add_argument("--alumno", choices=ALUMNOS)
     ap.add_argument("--variante", choices=list(VARIANTES))
     ap.add_argument("--semilla", type=int, default=0)
-    ap.add_argument("--juntar", action="store_true", help="juntar las corridas en outputs/kd_cifar100.json")
-    ap.add_argument("--epocas", type=int, default=EPOCAS, help="para probar el código rápido (no guarda el modelo)")
-    ap.add_argument("--epocas_profesor", type=int, default=EPOCAS_PROFESOR)
+    ap.add_argument("--juntar", action="store_true",
+                    help="juntar las corridas (en outputs/kd_cifar100.json solo si están todas)")
+    ap.add_argument("--epocas", type=int, default=EPOCAS,
+                    help="para probar el código rápido: las corridas van a un directorio aparte")
+    ap.add_argument("--epocas_profesor", type=int, default=EPOCAS_PROFESOR,
+                    help="para probar el código rápido: el profesor no va a entrenados/")
     ap.add_argument("--corridas", type=Path, default=CORRIDAS, help="dónde van los JSON de cada corrida")
     a = ap.parse_args()
+    a.corridas = dir_corridas(a.corridas, a.epocas, a.epocas_profesor)
 
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if dev.type == "cuda":
@@ -487,14 +521,17 @@ def main():
 
 
 def _juntar_y_guardar(corridas):
+    """outputs/kd_cifar100.json (de donde salen las figuras) solo se pisa con todas las corridas de verdad;
+    si faltan corridas o es una prueba, el resultado queda en <corridas>/juntado.json."""
     r = juntar(corridas)
-    JSON_FINAL.parent.mkdir(parents=True, exist_ok=True)
-    JSON_FINAL.write_text(json.dumps(r))
     print(resumen(r))
     falta = faltantes(corridas)
     if falta:
         print(f"\nFaltan {len(falta)} corridas: " + ", ".join(falta))
-    print(f"\nGuardado: {JSON_FINAL.relative_to(AQUI)}")
+    destino = JSON_FINAL if (corridas == CORRIDAS and not falta) else corridas / "juntado.json"
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    destino.write_text(json.dumps(r))
+    print(f"\nGuardado: {destino.relative_to(AQUI) if destino.is_relative_to(AQUI) else destino}")
 
 
 if __name__ == "__main__":

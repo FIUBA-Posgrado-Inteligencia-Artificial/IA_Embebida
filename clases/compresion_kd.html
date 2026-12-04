@@ -176,9 +176,10 @@
                 <div style="flex: 1; background: rgba(255,184,108,0.1); padding: 0.7rem; border-radius: 0.5rem;">
                     <p style="margin: 0 0 0.3rem;"><strong style="color: #ffb86c;">Al entrenar</strong></p>
                     <ul style="margin: 0;">
-                        <li style="margin-bottom: 0.3rem;">Un profesor entrenado. En el ejemplo: 186 s de CPU, una sola vez.</li>
+                        <li style="margin-bottom: 0.3rem;">Un profesor entrenado, una sola vez: en Fashion MNIST, 186 s de CPU; en
+                            CIFAR-100, unos 40 min de GPU.</li>
                         <li style="margin-bottom: 0.3rem;">Un forward del profesor por cada imagen: en cada paso, o una sola vez
-                            si se guardan sus logits (9.9 s para las 60&nbsp;000 del train).</li>
+                            si se guardan sus logits (en Fashion MNIST, 9.9 s para las 60&nbsp;000 del train).</li>
                         <li>Guardar los logits solo sirve si la imagen es siempre la misma: <strong>sin data
                             augmentation</strong>.</li>
                     </ul>
@@ -193,8 +194,8 @@
             </div>
             <p class="fragment" style="margin-top: 0.8rem;">Con los logits guardados, un entrenamiento con KD tarda casi lo
                 mismo que sin KD (CNN chica: 33&nbsp;s con KD y 37&nbsp;s sin KD). Con el profesor en cada paso, en los ejemplos de
-                Fashion MNIST, <strong>entre 3.3 y 3.8 veces más</strong>; en CIFAR-100, el forward del profesor hace
-                <strong>44 veces</strong> las cuentas del de la ResNet-8.</p>
+                Fashion MNIST, <strong>entre 3.3 y 3.8 veces más</strong> tiempo. En CIFAR-100 el profesor es mucho más
+                grande: cada forward suyo hace <strong>44 veces</strong> las cuentas de uno de la ResNet-8.</p>
         </div>
         <aside class="notes">
             <p>Por qué la augmentation impide guardar los logits: con recortes, giros o ruido, el alumno ve en cada época una versión distinta de la imagen, y el profesor tiene que opinar sobre esa misma versión. En <code>script01.py</code> no hay augmentation, así que los logits del profesor se calculan una sola vez para todo el train.</p>
@@ -326,7 +327,7 @@
         <div style="font-size: 0.6em; text-align: left;">
             <p style="margin: 0.3rem 0 0;">Con las 50&nbsp;000 imágenes, los mismos <span style="color: #ff79c6;">T = 4 y α =
                 0.9</span> le hacen <strong>perder</strong> accuracy a los tres alumnos más chicos (hasta −4.9 puntos). Con
-                <span style="color: #50fa7b;">T = 2 y α = 0.5</span>, KD gana en los cuatro, pero poco: de +0.5 a +0.8 puntos.</p>
+                <span style="color: #50fa7b;">T = 2 y α = 0.5</span>, KD gana en promedio en los cuatro, pero poco: de +0.5 a +0.8 puntos, del orden del desvío entre semillas.</p>
             <p class="fragment" style="margin-top: 0.4rem; color: #ffb86c;">Con todos los datos, lo que el profesor agrega es poco, y
                 a un alumno chico le cuesta imitarlo: conviene que lo imite menos (α más bajo) y una T más baja.</p>
         </div>
