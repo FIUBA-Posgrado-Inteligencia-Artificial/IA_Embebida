@@ -114,7 +114,7 @@ def main():
                                                 div_factor=10, final_div_factor=1000)
     scaler = torch.amp.GradScaler(enabled=dev == "cuda")
 
-    hist, mejor, mejor_sd, t0 = [], 0.0, None, time.time()
+    hist, mejor, mejor_sd, mejor_epoca, t0 = [], 0.0, None, 0, time.time()
     for ep in range(1, args.epocas + 1):
         modelo.train()
         for xb, yb in batches(xtr, ytr, args.bs, shuffle=True):
@@ -140,12 +140,29 @@ def main():
             acc = evaluar(modelo, xva, yva)
             if acc >= mejor:
                 mejor = acc
-                if args.qat:
-                    mejor_sd = {k: v.detach().cpu().clone() for k, v in modelo.state_dict().items()}
+                mejor_epoca = ep
+                # Elegir el checkpoint con mejor validación también en FP32,
+                # no sólo en QAT. La validación oficial de test sigue reservada
+                # para evaluar.py al cerrar el experimento.
+                mejor_sd = {k: v.detach().cpu().clone() for k, v in modelo.state_dict().items()}
             hist.append({"epoca": ep, "val": acc, "seg": round(time.time() - t0)})
+            if not args.qat and mejor_sd is not None:
+                # Checkpoint recuperable durante corridas largas. Se escribe
+                # primero a un temporal para no dejar un archivo parcial si
+                # el proceso se interrumpe durante la escritura.
+                checkpoint = args.salidas / f"{nombre}.best.pth"
+                temporal = args.salidas / f"{nombre}.best.tmp"
+                torch.save({"cfg": CONFIGS[args.modelo], "state_dict": mejor_sd,
+                            "qat": False, "mejor_epoca": mejor_epoca,
+                            "mejor_val": mejor, "historia": hist}, temporal)
+                temporal.replace(checkpoint)
+                (args.salidas / f"{nombre}.progress.json").write_text(json.dumps(
+                    {"modelo": args.modelo, "mejor_epoca": mejor_epoca,
+                     "mejor_val": mejor, "ultima_epoca": ep,
+                     "ultima_val": acc, "historia": hist}, indent=2))
             print(f"[{nombre}] ep {ep:3d}  val {acc:.4f}  ({time.time() - t0:.0f}s)", flush=True)
 
-    if args.qat and mejor_sd is not None:
+    if mejor_sd is not None:
         modelo.load_state_dict(mejor_sd)
     modelo_export = exportar_desde_qat(modelo) if args.qat else modelo.float().to(memory_format=torch.contiguous_format)
     cfg = CONFIGS[args.modelo]
@@ -153,8 +170,10 @@ def main():
     exportar_onnx(modelo_export, args.salidas / f"{nombre}.onnx")
     (args.salidas / f"{nombre}.log.json").write_text(json.dumps(
         {"modelo": args.modelo, "args": {k: str(v) for k, v in vars(args).items()},
-         "parametros": n_params, "val_final": hist[-1]["val"], "historia": hist}, indent=2))
-    print(f"[{nombre}] listo: val final {hist[-1]['val']:.4f}, {time.time() - t0:.0f}s")
+         "parametros": n_params, "val_final": mejor, "val_ultima": hist[-1]["val"],
+         "mejor_epoca": mejor_epoca, "historia": hist}, indent=2))
+    print(f"[{nombre}] listo: mejor val {mejor:.4f} (época {mejor_epoca}), "
+          f"última val {hist[-1]['val']:.4f}, {time.time() - t0:.0f}s")
 
 
 if __name__ == "__main__":

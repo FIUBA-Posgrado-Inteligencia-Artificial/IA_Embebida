@@ -30,6 +30,7 @@ SALIDAS_DEFAULT = RAIZ / "salidas" / "campania"
 CANDIDATOS = {
     "bronce": "candidato_bronce",
     "plata": "candidato_plata",
+    "plata_v3": "plata_v3",
     "oro": "candidato_oro",
     "oro_capaz": "candidato_oro_capaz",
 }
@@ -138,12 +139,12 @@ def main() -> None:
             env["PYTHONHASHSEED"] = "0"
             ejecutar(cmd, env)
 
-    # El reporte debe conservar los experimentos ya evaluados aunque esta
-    # invocación haya trabajado sobre un solo nivel.
-    for objetivo in CANDIDATOS:
-        r = leer_json(salidas / f"{objetivo}.metricas.json")
+    # El resumen conserva todo resultado de evaluación del directorio, aunque
+    # esta invocación haya trabajado sólo sobre un modelo.
+    for archivo in sorted(salidas.glob("*.metricas.json")):
+        r = leer_json(archivo)
         if r:
-            r["objetivo"] = objetivo
+            r["objetivo"] = archivo.name.removesuffix(".metricas.json")
             filas.append(r)
     escribir_resumen(salidas, filas)
 

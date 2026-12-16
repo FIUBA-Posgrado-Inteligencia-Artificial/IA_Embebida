@@ -160,6 +160,37 @@ CONFIGS: dict[str, dict] = {
         ],
         "head": 128,
     },
+    # Plata 2: ResNet compacto con stem stride 2 (12.3 KB pico, 5.31 M MACs, ~119.6 KB .espdl).
+    "plata_c36": {
+        "stem": (16, 2),
+        "stages": [
+            ("basic", 16, 2, 1, 1),
+            ("basic", 32, 2, 2, 1),
+            ("basic", 36, 2, 2, 1),
+        ],
+        "head": None,
+    },
+    # Plata v2: conserva resolución 32x32 en el stem (stride 1, 12 ch) dentro del límite de 24 KB.
+    "plata_v2": {
+        "stem": (12, 1),
+        "stages": [
+            ("basic", 18, 2, 2, 1),
+            ("basic", 32, 2, 2, 1),
+            ("basic", 36, 2, 2, 1),
+        ],
+        "head": None,
+    },
+    # Redistribuye parámetros para dar más canales a la etapa final manteniendo
+    # el tamaño, MACs y RAM dentro de Plata.
+    "plata_v3": {
+        "stem": (12, 1),
+        "stages": [
+            ("basic", 17, 2, 2, 1),
+            ("basic", 30, 2, 2, 1),
+            ("basic", 40, 2, 2, 1),
+        ],
+        "head": None,
+    },
 }
 
 

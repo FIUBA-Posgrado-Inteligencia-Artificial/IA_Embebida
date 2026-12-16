@@ -325,6 +325,154 @@ activaciones en 14,0 KB. Bajo PTQ perdió 4,87 puntos (51,80 % int8), quedando a
 (**55,87 %**), certificando el nivel **Oro** con **+3,87 puntos** de margen y
 respetando todos los límites de memoria y cómputo.
 
+## Experimento 8 — `plata_c36` (ResNet compacto para Plata)
+
+### Arquitectura y entrenamiento
+
+- Stem de 16 canales con `stride=2` (baja de 32×32 a 16×16 desde la primera
+  capa); tres etapas `basic` residuales con canales 16→32→36 (2 bloques por
+  etapa); sin cabeza 1×1.
+- 93.468 parámetros PyTorch (93.048 en ONNX).
+- 200 épocas, `batch=128`, `seed=0`, KD desde `baseline_resnet56.pth`
+  (`alpha=0,9`, `T=4`), en MPS (3.045 s, ~50,8 min; validación final: 59,50 %).
+
+### Resultados oficiales
+
+| Métrica | Resultado | Meta Plata |
+|---|---:|---:|
+| Pesos `.espdl` | 119,6 KB | ≤128,0 KB |
+| MACs | 5,31 M | ≤8,00 M |
+| Pico de activaciones | 12,0 KB | ≤24,0 KB |
+| Accuracy float | 59,08 % | — |
+| Accuracy int8 (sim) | **57,99 %** | ≥62,00 % |
+| Nivel cumplido | ninguno | Plata |
+| Score | 0,0842 | menor es mejor |
+
+### Interpretación
+
+`plata_c36` cumple con holgura todos los límites físicos de **Plata**: deja
+8,4 KB libres en `.espdl`, 2,69 M MACs libres y 12,0 KB libres en pico de
+activaciones gracias al `stride=2` en el stem. Además, los bloques `basic`
+muestran buena robustez a cuantización (sólo 1,09 puntos de caída float→int8).
+Sin embargo, el downsampling temprano de 32×32 a 16×16 en la primera capa
+limita la accuracy float a 59,08 %, por lo que queda a 4,01 puntos de la meta
+de Plata (62,00 %). Para alcanzar Plata conviene aprovechar los 12 KB de RAM y
+2,69 M MACs libres evitando el `stride=2` en el stem (p. ej. `stem=(12, 1)` con
+`12→24→36/40`) o aumentando ligeramente los canales en las etapas finales.
+
+## Experimento 9 — `plata_v2` (stem sin downsampling)
+
+### Arquitectura y entrenamiento
+
+- Mantiene la familia residual `basic` de `plata_c36`, pero cambia a
+  `stem=(12,1)` para conservar 32×32 al inicio; etapas 18→32→36, con dos bloques
+  por etapa y downsampling posterior.
+- 95.736 parámetros PyTorch (95.294 en ONNX); 200 épocas con KD del baseline,
+  batch 128, semilla 0, MPS.
+- Validación máxima: 61,28 % (época 195); última época: 61,02 %.
+
+### Resultados oficiales
+
+| Métrica | Resultado | Meta Plata |
+|---|---:|---:|
+| Pesos `.espdl` | 123,8 KB | ≤128 KB |
+| MACs | 6,01 M | ≤8 M |
+| Pico de activaciones | 21 KB | ≤24 KB |
+| Accuracy float | 61,60 % | — |
+| Accuracy int8 | 60,93 % | ≥62 % |
+| Score | 0,0891 | menor es mejor |
+
+Conservar resolución completa en el stem mejoró el accuracy respecto de
+`plata_c36` (57,99 %→60,93 % int8), a costa de usar 9,6 KB más de pesos y 9 KB
+más de activaciones. El modelo queda 1,07 puntos debajo de Plata.
+
+## Experimentos 10–12 — QAT y fine-tuning de `plata_v2`
+
+Se probaron tres variantes de entrenamiento sobre el mismo grafo para separar
+el efecto de la cuantización y de la receta:
+
+| Variante | Receta | Pesos | Float | Int8 | Validación simulada máxima |
+|---|---|---:|---:|---:|---:|
+| `plata_v2_qat` | QAT 30 ép., `lr=0,002`, KD `alpha=0,9` | 124,9 KB | 60,99 % | **61,60 %** | 61,26 % |
+| `plata_v2_qat_a05` | QAT 30 ép., `lr=0,001`, KD `alpha=0,5` | 124,2 KB | 61,17 % | 61,20 % | 61,14 % |
+| `plata_v2_ft` | fine-tuning FP32 50 ép., `lr=0,005`, KD `alpha=0,9`, semilla 1 | 123,2 KB | **61,94 %** | 61,35 % | 61,90 % |
+
+El QAT directo con `alpha=0,9` fue el mejor de estas pruebas: subió 0,67 puntos
+int8 sobre PTQ (60,93 %→61,60 %). Reducir `alpha` a 0,5 no ayudó. El
+fine-tuning FP32 elevó validación y accuracy float, pero por sí solo produjo
+61,35 % int8; por eso se combinó luego con QAT.
+
+## Experimento 13 — `plata_v2_ft_qat`
+
+- Inicializado desde `plata_v2_ft`; QAT 30 épocas, `lr=0,002`, `wd=1e-4`, KD
+  `alpha=0,9`, MPS.
+- Validación simulada máxima: 61,54 % en época 15.
+- Resultado oficial: **124,2 KB**, 6,01 M MACs, 21 KB activaciones,
+  61,64 % float y **61,40 % int8** (score 0,0894).
+
+Esta secuencia mejoró sobre el fine-tuning PTQ (61,35→61,40 % int8), pero no
+superó el QAT directo del experimento 10.
+
+## Experimento 14 — `plata_v2_qat50`
+
+- QAT desde `plata_v2`, 50 épocas, `lr=0,003`, `wd=1e-4`, KD `alpha=0,9`, MPS.
+- Validación simulada máxima: 61,10 %.
+- Resultado oficial: **123,6 KB**, 6,01 M MACs, 21 KB activaciones,
+  61,34 % float y **61,32 % int8** (score 0,0890).
+
+Extender el QAT de 30 a 50 épocas no mejoró la precisión; el mejor resultado
+sigue siendo `plata_v2_qat` con 61,60 % int8.
+
+## Búsqueda estática de capacidad adicional
+
+Se cuantizaron variantes aleatorias sólo para medir tamaño, MACs y RAM, usando
+el mismo set de calibración de validación. No se midió test ni se entrenaron;
+son pruebas de factibilidad, no resultados de modelos:
+
+| Canales de etapas | `.espdl` inicial | MACs | Pico de activaciones | Resultado |
+|---|---:|---:|---:|---|
+| 18→32→38 | 128,02 KB | 6,08 M | 21,34 KB | excede por 16 bytes |
+| 18→30→38 | 123,17 KB | 5,84 M | 21,34 KB | entra, no entrenado |
+| 18→30→40 | 128,00 KB | 5,91 M | 21,34 KB | justo en el límite, no entrenado |
+| 17→30→40 | 126,66 KB estimados al calibrar | 5,62 M | 20,84 KB | entrenado como `plata_v3`; tamaño oficial 127,9 KB |
+
+Las recetas probadas sobre `plata_v2` no han cruzado el 62 % int8; la mejor
+entrega Plata sigue pendiente.
+
+## Experimento 15 — `plata_v3`
+
+- Arquitectura residual `basic`, `stem=(12,1)`, canales 17→30→40 y dos bloques
+  por etapa. El análisis estático con esp-ppq estimó 126,66 KB `.espdl`,
+  5,62 M MACs y 20,84 KB de pico.
+- Entrenado desde cero por 200 épocas en MPS, con KD (`alpha=0,9`, `T=4`),
+  `batch=128`, semilla 0. Duración: 3.626 s (60,4 min).
+- La primera ejecución se interrumpió alrededor de la época 30. La corrida se
+  reinició y completó; ahora conserva checkpoint y progreso cada 5 épocas.
+
+### Resultados oficiales
+
+| Métrica | Resultado | Meta Plata |
+|---|---:|---:|
+| Pesos `.espdl` | 127,9 KB | ≤128 KB |
+| MACs | 5,62 M | ≤8 M |
+| Pico de activaciones | 20,5 KB | ≤24 KB |
+| Accuracy float | 60,50 % | — |
+| Accuracy int8 | 59,94 % | ≥62 % |
+| Score | 0,0898 | menor es mejor |
+
+La arquitectura cabe, pero el reparto 17→30→40 no superó `plata_v2`: perdió
+0,99 puntos de accuracy int8 y dejó apenas 0,1 KB de margen en flash. No es
+mejor candidata para Plata.
+
+## Experimento 16 — `plata_v2_qat_s1` (selección por validación)
+
+- Mismo checkpoint FP32 de `plata_v2`; QAT 30 épocas, `lr=0,002`, `wd=1e-4`,
+  KD `alpha=0,9`, semilla 1, MPS.
+- Validación fake-int8 máxima: **60,96 %**, menor que el 61,26 % de
+  `plata_v2_qat` con semilla 0.
+- No se evaluó en test porque no superó al checkpoint ya seleccionado en
+  validación; no cuenta como resultado oficial.
+
 ## Resumen comparativo global
 
 | Experimento | Modelo | Parámetros | Pesos `.espdl` | MACs | Pico RAM | Float | Int8 (sim) | Nivel | Score |
@@ -338,6 +486,14 @@ respetando todos los límites de memoria y cómputo.
 | 6 | `plata` | 14.288 | 31,0 KB | 1,26 M | 24,0 KB | 48,61 % | 44,56 % | — | 0,0213 |
 | 7a | `oro_v2` (PTQ) | 36.710 | 62,9 KB | 1,22 M | 14,0 KB | 56,67 % | 51,80 % | — | 0,0380 |
 | 7b | `oro_v2_qat` (QAT 30 ép.) | 36.710 | 63,3 KB | 1,22 M | 14,0 KB | 55,37 % | **55,87 %** | **Oro** | 0,0382 |
+| 8 | `plata_c36` (PTQ) | 93.048 | 119,6 KB | 5,31 M | 12,0 KB | 59,08 % | **57,99 %** | — | 0,0842 |
+| 9 | `plata_v2` (PTQ) | 95.294 | 123,8 KB | 6,01 M | 21,0 KB | 61,60 % | 60,93 % | — | 0,0891 |
+| 10 | `plata_v2_qat` | 95.294 | 124,9 KB | 6,01 M | 21,0 KB | 60,99 % | **61,60 %** | — | 0,0897 |
+| 11 | `plata_v2_qat_a05` | 95.294 | 124,2 KB | 6,01 M | 21,0 KB | 61,17 % | 61,20 % | — | 0,0894 |
+| 12 | `plata_v2_ft` | 95.294 | 123,2 KB | 6,01 M | 21,0 KB | 61,94 % | 61,35 % | — | 0,0888 |
+| 13 | `plata_v2_ft_qat` | 95.294 | 124,2 KB | 6,01 M | 21,0 KB | 61,64 % | 61,40 % | — | 0,0894 |
+| 14 | `plata_v2_qat50` | 95.294 | 123,6 KB | 6,01 M | 21,0 KB | 61,34 % | 61,32 % | — | 0,0890 |
+| 15 | `plata_v3` | 99.314 | 127,9 KB | 5,62 M | 20,5 KB | 60,50 % | 59,94 % | — | 0,0898 |
 
 ## Conclusiones generales
 
@@ -348,10 +504,15 @@ respetando todos los límites de memoria y cómputo.
 2. **Cuantización en ESP32-S3 (`esp-ppq`):** al usar cuantización simétrica int8
    por tensor con escala potencia de 2 (`2^k`), las capas *depthwise
    separable* sufren caídas de 4–6 puntos bajo PTQ.
-3. **Impacto decisivo de QAT:** el entrenamiento consciente de cuantización
+3. **Impacto de QAT:** el entrenamiento consciente de cuantización
    alineado con `ESPDL_S3_INT8` (`qat.py`) recuperó +5,71 puntos en
    `oro_capaz_qat` (51,98 %) y +4,07 puntos en `oro_v2_qat` (**55,87 %**),
-   permitiendo certificar el nivel **Oro** con amplio margen.
+   permitiendo certificar el nivel **Oro** con amplio margen. En `plata_v2`, QAT
+   recuperó 0,67 puntos, pero dejó la accuracy 0,40 puntos bajo el mínimo Plata.
+4. **Plata sigue sin acreditarse:** la mejor métrica int8 de los candidatos
+   Plata evaluados oficialmente es 61,60 % (`plata_v2_qat`), 0,40 puntos bajo
+   el umbral. `plata_v3` no mejoró la accuracy y agotó casi todo el presupuesto
+   de flash.
 
 ## Comandos reproducibles
 
